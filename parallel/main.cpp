@@ -1,0 +1,150 @@
+#include "team.h"
+#include "fusion.h"
+
+namespace team {
+using namespace std;
+Clock::time_point origin, deadline;
+string file;
+int seconds, mode;
+long edges;
+Result results[10];
+Graph& graph() {
+    static Graph g;
+    return g;
+}
+
+void verify(const Row& colors, Score expected) {
+    if (colors.size()+1 != graph().size()) throw logic_error("wrong graph size");
+    Score sum = 0;
+    for (size_t i=0; i<colors.size(); ++i) {
+        if (colors[i]<0) throw logic_error("uncolored vertex");
+        sum += Score(colors[i])+1;
+        for (int v : graph()[i])
+            if (colors[i]==colors[v]) throw logic_error("original edge conflict");
+    }
+    if (sum!=expected) throw logic_error("original sum mismatch");
+}
+
+using Snapshot = shared_ptr<const Row>;
+static mutex gate;
+static Snapshot board, pending[4];
+static Score boardScore = LLONG_MAX;
+static atomic<Score> advertised{LLONG_MAX};
+Score target() { return advertised.load(memory_order_relaxed); }
+static double boardTime;
+static unsigned cursor;
+
+// Only compare and publish under the lock. A stale candidate must still
+// strictly improve the latest board, and is always a complete legal coloring.
+static void publish(Row row, long& wins) {
+    Score sum = exact_pair::score(row) + Score(row.size());
+    verify(row,sum);
+    Snapshot next = make_shared<Row>(move(row));
+    lock_guard<mutex> lock(gate);
+    double now = elapsed();
+    if (now < seconds && sum < boardScore) {
+        ++wins;
+        boardScore = sum;
+        advertised.store(sum, memory_order_relaxed);
+        boardTime = now;
+        board.swap(next);
+    }
+}
+
+void exchange(int slot, const Row* proposal) {
+    auto& stats = results[slot-1];
+    if (slot > 6) {
+        Snapshot msg = make_shared<Row>(*proposal);
+        lock_guard<mutex> lock(gate);
+        pending[slot-7].swap(msg);
+        return;
+    }
+    Snapshot base, donor;
+    if (proposal) {
+        {
+            lock_guard<mutex> lock(gate);
+            base = board;
+        }
+        if (!base) publish(*proposal,stats.patchWins);
+        else if (!expired()) {
+            ++stats.patches;
+            publish(exact_pair::patches(*base,*proposal,graph()),stats.patchWins);
+        }
+    }
+    if (mode != 2 || expired()) return;
+    {
+        lock_guard<mutex> lock(gate);
+        base = board;
+        if (!base) return;
+        for (int k=0;k<4;++k) {
+            unsigned i = cursor++ % 4;
+            if (pending[i]) { donor.swap(pending[i]); break; }
+        }
+    }
+    if (donor && !expired()) {
+        ++stats.fusions;
+        publish(exact_pair::fuse(*base,*donor,graph()),stats.fusionWins);
+    }
+}
+
+int run(int argc,char** argv) {
+    if (argc!=5) throw invalid_argument("ParallelMSCP graph seconds independent|shared|full output.sol");
+    file=argv[1];
+    size_t used;
+    seconds=stoi(argv[2],&used);
+    if (used!=strlen(argv[2]) || seconds<=0) throw invalid_argument("positive integer seconds required");
+    string method=argv[3];
+    if (method=="full") mode=2;
+    else if (method=="shared") mode=1;
+    else if (method!="independent") throw invalid_argument("unknown mode");
+    if (ifstream(argv[4])) throw runtime_error("output exists");
+    void (*jobs[])()={worker1,worker2,worker3,worker4,worker5,worker6,worker7,worker8,worker9,worker10};
+    vector<thread> threads;
+    exception_ptr errors[10];
+    origin=Clock::now();
+    deadline=origin+chrono::seconds(seconds);
+    read();
+    double readTime=elapsed();
+    try {
+        for (int i=0;i<10;++i) threads.emplace_back([&,i] {
+            try { jobs[i](); }
+            catch (...) { errors[i]=current_exception(); }
+        });
+    } catch (...) {
+        for (auto& t:threads) t.join();
+        throw;
+    }
+    for (auto& t:threads) t.join();
+    int best=0;
+    cout << setprecision(12);
+    for (int i=0;i<10;++i) {
+        if (errors[i]) rethrow_exception(errors[i]);
+        auto& r=results[i];
+        if (r.score<results[best].score) best=i;
+        cout<<"seed="<<i+1<<" score="<<r.score<<" found="<<r.found<<" stopped="<<r.stopped
+            <<" iter="<<r.iterations<<" removed="<<r.removed<<" init="<<r.init
+            <<" search="<<r.search<<" aers="<<r.aers<<" snapshots="<<r.snapshots
+            <<" patches="<<r.patches<<" board_writes="<<r.patchWins
+            <<" fusions="<<r.fusions<<" fusion_writes="<<r.fusionWins
+            <<" exchange_s="<<r.cooperation<<'\n';
+    }
+    auto& privateBest=results[best];
+    bool shared = boardScore < privateBest.score;
+    auto& colors = shared ? *board : privateBest.colors;
+    Score sum = shared ? boardScore : privateBest.score;
+    verify(colors,sum);
+    ofstream out(argv[4]);
+    out << sum << '\n';
+    for (int c:colors) out<<c+1<<'\n';
+    out.close();
+    if (!out) throw runtime_error("failed writing coloring");
+    cout<<"mode="<<method<<" seconds="<<seconds<<" DP=2 push_down=1 pull_up=1 AERS=1"
+        <<" read_s="<<readTime<<" private="<<privateBest.score<<" board="<<(board?boardScore:-1)
+        <<" best="<<sum<<" found="<<(shared?boardTime:privateBest.found)<<" total_s="<<elapsed()<<endl;
+    return 0;
+}
+}
+int main(int argc,char** argv) {
+    try { return team::run(argc,argv); }
+    catch (const std::exception& e) { std::cerr<<e.what()<<std::endl; return 1; }
+}
