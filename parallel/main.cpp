@@ -30,6 +30,21 @@ static mutex gate;
 static Snapshot board, pending[4];
 static Score boardScore = LLONG_MAX;
 static atomic<Score> advertised{LLONG_MAX};
+static atomic<Score> available{LLONG_MAX};
+bool audit = false;
+// Board scores strictly decrease, so the score itself identifies a version.
+// Only one receiver continues each version. No lock on the empty fast path.
+Offer claim(Score incumbent) {
+    Offer result;
+    if (available.load(memory_order_relaxed) >= incumbent) return result;
+    lock_guard<mutex> lock(gate);
+    if (available.load(memory_order_relaxed) < incumbent && !expired()) {
+        result.colors = board;
+        result.score = boardScore;
+        available.store(LLONG_MAX, memory_order_relaxed);
+    }
+    return result;
+}
 Score target() { return advertised.load(memory_order_relaxed); }
 static double boardTime;
 static unsigned cursor;
@@ -48,6 +63,7 @@ static void publish(Row row, long& wins) {
         advertised.store(sum, memory_order_relaxed);
         boardTime = now;
         board.swap(next);
+        if (mode == feedback) available.store(sum, memory_order_relaxed);
     }
 }
 
@@ -71,7 +87,7 @@ void exchange(int slot, const Row* proposal) {
             publish(exact_pair::patches(*base,*proposal,graph()),stats.patchWins);
         }
     }
-    if (mode != 2 || expired()) return;
+    if (mode < 2 || expired()) return;
     {
         lock_guard<mutex> lock(gate);
         base = board;
@@ -88,13 +104,15 @@ void exchange(int slot, const Row* proposal) {
 }
 
 int run(int argc,char** argv) {
-    if (argc!=5) throw invalid_argument("ParallelMSCP graph seconds independent|shared|full output.sol");
+    if (argc!=5) throw invalid_argument("ParallelMSCP graph seconds independent|shared|full|feedback output.sol");
     file=argv[1];
     size_t used;
     seconds=stoi(argv[2],&used);
     if (used!=strlen(argv[2]) || seconds<=0) throw invalid_argument("positive integer seconds required");
     string method=argv[3];
-    if (method=="full") mode=2;
+    audit = getenv("MSCP_AUDIT") && string(getenv("MSCP_AUDIT")) == "1";
+    if (method=="feedback") mode=feedback;
+    else if (method=="full") mode=2;
     else if (method=="shared") mode=1;
     else if (method!="independent") throw invalid_argument("unknown mode");
     if (ifstream(argv[4])) throw runtime_error("output exists");
@@ -126,7 +144,11 @@ int run(int argc,char** argv) {
             <<" search="<<r.search<<" aers="<<r.aers<<" snapshots="<<r.snapshots
             <<" patches="<<r.patches<<" board_writes="<<r.patchWins
             <<" fusions="<<r.fusions<<" fusion_writes="<<r.fusionWins
-            <<" exchange_s="<<r.cooperation<<'\n';
+            <<" exchange_s="<<r.cooperation
+            <<" received="<<r.received<<" changed="<<r.changed<<" neighbor_updates="<<r.neighborUpdates
+            <<" sync_s="<<r.syncTime<<" polish_s="<<r.polishTime
+            <<" polished="<<r.polished<<" polish_gain="<<r.polishGain
+            <<" continued_improvements="<<r.continued<<" audits="<<r.audits<<'\n';
     }
     auto& privateBest=results[best];
     bool shared = boardScore < privateBest.score;
@@ -139,7 +161,8 @@ int run(int argc,char** argv) {
     out.close();
     if (!out) throw runtime_error("failed writing coloring");
     cout<<"mode="<<method<<" seconds="<<seconds<<" DP=2 push_down=1 pull_up=1 AERS=1"
-        <<" read_s="<<readTime<<" private="<<privateBest.score<<" board="<<(board?boardScore:-1)
+        <<" read_s="<<readTime<<(mode==feedback?" worker_best=":" private=")<<privateBest.score
+        <<" board="<<(board?boardScore:-1)
         <<" best="<<sum<<" found="<<(shared?boardTime:privateBest.found)<<" total_s="<<elapsed()<<endl;
     return 0;
 }

@@ -60,6 +60,11 @@ def prepare(out):
             s = s[:start] + reader + "\n}\nvoid configure_graph(){\n    " + s[split:]
             s = replace_once(s, "remove_score += min1;",
                 "forest.push_back({u,parent,c1,c2});\n        remove_score += min1;")
+        if filename == "util.h":
+            # Reuse the serial candidate definition, including the DP color frontier.
+            candidate = s[s.index("// ============ 4.", s.index("void finalize_init()")):
+                          s.index("// ============ 6.", s.index("void finalize_init()"))]
+            (core / "candidates.inc").write_bytes(candidate.encode())
         if filename in ("aers.h", "aers_old.h"):
             s = replace_once(s, "if (edge_conflict == 0 && score < best_score) {",
                 """if (team::expired()) return;
@@ -73,7 +78,11 @@ def prepare(out):
             if (aers_active || (team::mode && team::Score(best_score) + remove_score < team::target()))
                 checkpoint();""")
             s = replace_once(s, "if (run_time > cutoff) return;",
-                             "if (team::expired()) return;")
+                """if (team::expired()) return;
+        if (SLOT <= 6 && team::mode == team::feedback && !aers_active && edge_conflict == 0) {
+            receive_board();
+            if (team::expired()) return;
+        }""")
         if filename == "aers.h":
             for event in ("void aers_build_region(long seed) {", "void aers_stop_region_reduction() {"):
                 s = replace_once(s, event, event + "\n    checkpoint();")

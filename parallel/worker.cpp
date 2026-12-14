@@ -14,6 +14,7 @@ static clock_t worker_clock() { return clock_t(team::elapsed() * CLOCKS_PER_SEC)
     throw runtime_error("serial kernel exit " + to_string(code));
 }
 static void checkpoint();
+static void receive_board();
 static void save_previous();
 static bool accept_before_deadline();
 #undef RAND_MAX
@@ -28,6 +29,7 @@ static bool accept_before_deadline();
 
 static team::Result& report = team::results[SLOT-1];
 static vector<long> spare;
+static bool polishing = false;
 static long previous, submitted = LONG_MAX;
 
 // The serial updates rewrite every remaining entry on a strict improvement.
@@ -44,6 +46,7 @@ static bool accept_before_deadline() {
         best_score = previous;
     } else {
         report.found = now;
+        if (report.received && !polishing) ++report.continued;
     }
     return inTime;
 }
@@ -76,6 +79,8 @@ static void checkpoint() {
     }
     report.cooperation += team::elapsed() - start;
 }
+
+#include "feedback.h"
 
 static void solve() {
     seed = SLOT;

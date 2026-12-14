@@ -13,6 +13,9 @@ struct Result {
     double found = 0, stopped = 0, cooperation = 0;
     long iterations = 0, removed = 0, search = -1, init = -1, aers = 0;
     long snapshots = 0, patches = 0, fusions = 0, patchWins = 0, fusionWins = 0;
+    long received = 0, polished = 0, continued = 0, audits = 0;
+    int64_t changed = 0, neighborUpdates = 0, polishGain = 0;
+    double syncTime = 0, polishTime = 0;
 };
 extern Clock::time_point origin, deadline;
 extern std::string file;
@@ -26,6 +29,13 @@ inline double elapsed() {
 inline bool expired() { return Clock::now() >= deadline; }
 void verify(const Row&, Score);
 Score target();
+constexpr int feedback = 3;
+extern bool audit;
+struct Offer {
+    std::shared_ptr<const Row> colors;
+    Score score = 0;
+};
+Offer claim(Score incumbent);
 void exchange(int slot, const Row* proposal);
 void read();
 }
