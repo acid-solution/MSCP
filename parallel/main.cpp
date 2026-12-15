@@ -32,6 +32,7 @@ static Score boardScore = LLONG_MAX;
 static atomic<Score> advertised{LLONG_MAX};
 static atomic<Score> available{LLONG_MAX};
 bool audit = false;
+Options opts;
 // Board scores strictly decrease, so the score itself identifies a version.
 // Only one receiver continues each version. No lock on the empty fast path.
 Offer claim(Score incumbent) {
@@ -104,7 +105,7 @@ void exchange(int slot, const Row* proposal) {
 }
 
 int run(int argc,char** argv) {
-    if (argc!=5) throw invalid_argument("ParallelMSCP graph seconds independent|shared|full|feedback output.sol");
+    if (argc<5) throw invalid_argument("ParallelMSCP graph seconds independent|shared|full|feedback output.sol [feedback options]");
     file=argv[1];
     size_t used;
     seconds=stoi(argv[2],&used);
@@ -115,6 +116,16 @@ int run(int argc,char** argv) {
     else if (method=="full") mode=2;
     else if (method=="shared") mode=1;
     else if (method!="independent") throw invalid_argument("unknown mode");
+    for (int i=5; i<argc; ++i) {
+        if (mode!=feedback) throw invalid_argument("options require feedback");
+        string flag = argv[i];
+        if (flag=="--delta") opts.delta=true;
+        else if (flag=="--local-aers") opts.localAers=true;
+        else if (flag=="--local-tabu") opts.localTabu=true;
+        else if (flag=="--indexed-swaps") opts.indexed=true;
+        else if (flag=="--diverse-init") opts.diverse=true;
+        else throw invalid_argument("unknown option: " + flag);
+    }
     if (ifstream(argv[4])) throw runtime_error("output exists");
     void (*jobs[])()={worker1,worker2,worker3,worker4,worker5,worker6,worker7,worker8,worker9,worker10};
     vector<thread> threads;
@@ -148,7 +159,12 @@ int run(int argc,char** argv) {
             <<" received="<<r.received<<" changed="<<r.changed<<" neighbor_updates="<<r.neighborUpdates
             <<" sync_s="<<r.syncTime<<" polish_s="<<r.polishTime
             <<" polished="<<r.polished<<" polish_gain="<<r.polishGain
-            <<" continued_improvements="<<r.continued<<" audits="<<r.audits<<'\n';
+            <<" continued_improvements="<<r.continued<<" audits="<<r.audits
+            <<" refreshed="<<r.refreshed<<" candidates_s="<<r.candidateTime
+            <<" evaluated="<<r.evaluated<<" pass_size="<<r.passSize<<" pass_s="<<r.passTime
+            <<" indexed_swaps="<<r.indexed<<" swap_visits="<<r.swapVisits<<" swaps_s="<<r.swapTime
+            <<" regions="<<r.regions<<" kept_stalls="<<r.keptStalls<<" tabu_cleared="<<r.tabuCleared
+            <<" shuffled="<<r.shuffled<<" shuffle_s="<<r.shuffleTime<<'\n';
     }
     auto& privateBest=results[best];
     bool shared = boardScore < privateBest.score;
@@ -161,6 +177,8 @@ int run(int argc,char** argv) {
     out.close();
     if (!out) throw runtime_error("failed writing coloring");
     cout<<"mode="<<method<<" seconds="<<seconds<<" DP=2 push_down=1 pull_up=1 AERS=1"
+        <<" delta="<<opts.delta<<" local_aers="<<opts.localAers<<" local_tabu="<<opts.localTabu
+        <<" indexed_swaps="<<opts.indexed<<" diverse_init="<<opts.diverse<<" audit="<<audit
         <<" read_s="<<readTime<<(mode==feedback?" worker_best=":" private=")<<privateBest.score
         <<" board="<<(board?boardScore:-1)
         <<" best="<<sum<<" found="<<(shared?boardTime:privateBest.found)<<" total_s="<<elapsed()<<endl;

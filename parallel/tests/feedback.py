@@ -9,7 +9,7 @@ import tempfile
 CHECK = Path(__file__).resolve().parents[1] / "check.py"
 
 
-def exercise(exe, root, leaves, seconds):
+def exercise(exe, root, leaves, seconds, flags):
     # A guaranteed 2-core. Adding private leaves exercises accumulated DP penalties.
     n = 5100
     rng = random.Random(20261214)
@@ -26,7 +26,7 @@ def exercise(exe, root, leaves, seconds):
         for a, b in sorted(edges):
             print("e", a, b, file=f)
     text = subprocess.check_output(
-        [str(exe), graph, str(seconds), "feedback", sol],
+        [str(exe), graph, str(seconds), "feedback", sol, *flags],
         cwd=root, text=True, env=dict(os.environ, MSCP_AUDIT="1"), timeout=seconds+30)
     rows = [dict(field.split("=") for field in line.split()) for line in text.splitlines()
             if line.startswith("seed=")]
@@ -39,6 +39,12 @@ def exercise(exe, root, leaves, seconds):
             raise RuntimeError("wrong serial path or late result")
         if r["received"] != r["audits"] or (int(r["seed"]) > 6 and int(r["received"])):
             raise RuntimeError("wrong receiver or failed audit")
+        if bool(int(r["shuffled"])) != ("--diverse-init" in flags and int(r["seed"]) > 1):
+            raise RuntimeError("wrong greedy order")
+        if int(r["evaluated"]) > int(r["pass_size"]):
+            raise RuntimeError("duplicate lowering visits")
+        if "--local-aers" not in flags and int(r["kept_stalls"]):
+            raise RuntimeError("unexpected AERS policy")
         total += int(r["audits"])
     if not total or total > sum(int(r["board_writes"])+int(r["fusion_writes"]) for r in rows):
         raise RuntimeError("feedback not exercised or duplicate claims")
@@ -48,6 +54,6 @@ def exercise(exe, root, leaves, seconds):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    with tempfile.TemporaryDirectory() as directory:
+    with tempfile.TemporaryDirectory(dir=binary.parent) as directory:
         for count in (0, 1000):
-            exercise(binary, Path(directory), count, 3)
+            exercise(binary, Path(directory), count, 3, sys.argv[2:])

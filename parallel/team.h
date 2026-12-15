@@ -16,7 +16,14 @@ struct Result {
     long received = 0, polished = 0, continued = 0, audits = 0;
     int64_t changed = 0, neighborUpdates = 0, polishGain = 0;
     double syncTime = 0, polishTime = 0;
+    int64_t refreshed = 0, evaluated = 0, passSize = 0, indexed = 0, swapVisits = 0;
+    int64_t regions = 0, keptStalls = 0, tabuCleared = 0, shuffled = 0;
+    double candidateTime = 0, passTime = 0, swapTime = 0, shuffleTime = 0;
 };
+struct Options {
+    bool delta = false, localAers = false, localTabu = false, indexed = false, diverse = false;
+};
+extern Options opts;
 extern Clock::time_point origin, deadline;
 extern std::string file;
 extern int seconds, mode;

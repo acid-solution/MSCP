@@ -27,6 +27,52 @@ def replace_once(s, anchor, replacement):
         raise ValueError("Serial hook mismatch: " + anchor)
     return s.replace(anchor, replacement)
 
+def adapt_updates(s):
+    # Preserve the pinned per-vertex code and random start, changing only how
+    # we enumerate the lowering pass on a newly received board.
+    for name, score in [("update_best_solution", "long score = compute_score();"),
+                        ("update_best_solution_reduction", "long score = cost + remaining_vertex.size();")]:
+        func = s.index("void " + name + "(){")
+        start = s.index("long current_idx = start_index;", func)
+        visit = s.index("long current_color = vertex_color[node];", start)
+        push = s.index("if (push_down_mode", visit)
+        close = s.rindex("}", visit, push)
+        body = s[visit:close]
+        s = s[:start] + "lower_pass(start_index, [&](long node){\n        " + body + "});\n    " + s[push:]
+        swaps = s.index("for (long i = 1; i <= max_color; i++)", start)
+        end = s.index(score, swaps)
+        s = (s[:swaps] + "const double swap_begin = polishing ? team::elapsed() : 0;\n    "
+             + s[swaps:end] + """if (polishing) {
+        members.clear();
+        report.swapTime += team::elapsed()-swap_begin;
+    }
+    """ + s[end:])
+    s = replace_once(s, "if (color_1 == color_2) return;",
+                     """if (color_1 == color_2) return;
+    if (polishing && team::opts.indexed) return indexed_exchange(color_1,color_2,false);""")
+    s = replace_once(s, "vector<long> nodes_to_swap;",
+                     """if (polishing && team::opts.indexed) return indexed_exchange(c1,c2,true);
+        vector<long> nodes_to_swap;""")
+    for anchor, insert in [("color_choice[v][old_color]--;", "if (!dirty.empty()) dirty[v]=1;"),
+                           ("vertex_color[node] = color;", "mark_changed(node);")]:
+        if s.count(anchor) != 2:
+            raise ValueError("Unexpected recoloring hooks")
+        s = s.replace(anchor, insert + "\n        " + anchor)
+    pos = s.index("unlock_all_vertices();", s.index("void update_best_solution_reduction(){"))
+    s = s[:pos] + "if (!polishing || !team::opts.localTabu) " + s[pos:]
+    start = s.index("for (auto v : remaining_vertex){", s.index("void init_color_old(){"))
+    end = s.index("finalize_init();", start)
+    loop = s[start:end]
+    body = loop[loop.index("{")+1:loop.rindex("}")]
+    return s[:start] + "auto greedy_visit = [&](long v) {" + body + """};
+    if (team::opts.diverse && SLOT!=1) {
+        for (long v : greedy_order()) greedy_visit(v);
+    } else {
+        for (long v : remaining_vertex) greedy_visit(v);
+    }
+    """ + s[end:]
+
+
 def prepare(out):
     core = out / "core"
     core.mkdir(parents=True, exist_ok=True)
@@ -60,11 +106,19 @@ def prepare(out):
             s = s[:start] + reader + "\n}\nvoid configure_graph(){\n    " + s[split:]
             s = replace_once(s, "remove_score += min1;",
                 "forest.push_back({u,parent,c1,c2});\n        remove_score += min1;")
+            s = adapt_updates(s)
         if filename == "util.h":
             # Reuse the serial candidate definition, including the DP color frontier.
             candidate = s[s.index("// ============ 4.", s.index("void finalize_init()")):
                           s.index("// ============ 6.", s.index("void finalize_init()"))]
             (core / "candidates.inc").write_bytes(candidate.encode())
+            partial = replace_once(candidate, "for (auto v : remaining_vertex){",
+                """for (auto v : remaining_vertex){
+        if (!dirty[v]) continue;
+        dirty[v] = 0;
+        ++report.refreshed;
+        good_node_color[v].clear();""")
+            (core / "partial.inc").write_bytes(partial.encode())
         if filename in ("aers.h", "aers_old.h"):
             s = replace_once(s, "if (edge_conflict == 0 && score < best_score) {",
                 """if (team::expired()) return;
@@ -84,6 +138,7 @@ def prepare(out):
             if (team::expired()) return;
         }""")
         if filename == "aers.h":
+            s = replace_once(s, "aers_active = 1;", "aers_active = 1;\n    ++report.regions;")
             for event in ("void aers_build_region(long seed) {", "void aers_stop_region_reduction() {"):
                 s = replace_once(s, event, event + "\n    checkpoint();")
         if filename.endswith(".h"):

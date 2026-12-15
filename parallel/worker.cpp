@@ -17,19 +17,21 @@ static void checkpoint();
 static void receive_board();
 static void save_previous();
 static bool accept_before_deadline();
+static team::Result& report = team::results[SLOT-1];
+static bool polishing = false;
 #undef RAND_MAX
 #define RAND_MAX 2147483647
 #define clock worker_clock
 #define rand worker_rand
 #define exit serial_exit
+#include "core/util.h"
+#include "incremental.h"
 #include "core/LS.h"
 #undef exit
 #undef rand
 #undef clock
 
-static team::Result& report = team::results[SLOT-1];
 static vector<long> spare;
-static bool polishing = false;
 static long previous, submitted = LONG_MAX;
 
 // The serial updates rewrite every remaining entry on a strict improvement.
@@ -101,6 +103,7 @@ static void solve() {
     if (remaining_vertex.size()) init_color(init_mode);
     else best_score = 0;
     if (remove_num == 0) localsearch_mode = 0;
+    if (team::opts.delta && SLOT <= 6) dirty.assign(vertex_count+1,1);
     report.found = team::elapsed();
     if (report.found >= team::seconds) throw runtime_error("initialization exceeded wall budget");
     spare.resize(best_solution.size(), -1);

@@ -35,6 +35,27 @@ python3 parallel/check.py graph.col run.sol
 
 日志中 received 记录接收次数，sync_s 记录同步耗时，polish_s 记录接收后原版优化耗时。polished 和 polish_gain 以接收后的 DP 投影为参照，不能累加当作最终净收益。continued_improvements 是首次接收后常规搜索更新本地纪录的次数。feedback 的 worker_best 已含反馈影响。启用 `MSCP_AUDIT=1` 会在每次接收后独立核算状态，耗时计入 sync_s，仅用于正确性检查。上述回归测试覆盖有、无 DP 删点两条路径。
 
+## 并行单因素实验
+
+仅 `feedback` 支持下列可组合选项，全部默认关闭。选项放在解文件名后。例如：
+
+```sh
+../mscp-build/ParallelMSCP graph.col 3 feedback delta.sol --delta --local-aers
+python3 parallel/tests/feedback.py ../mscp-build/ParallelMSCP --delta --indexed-swaps --local-aers --local-tabu --diverse-init
+```
+
+| 选项 | 作用及检查方法 |
+|---|---|
+| `--delta` | 首次接收全量重算。此后记录本地及接收时变色的顶点和邻居，额外处理当前颜色有 DP 惩罚的点以及高阶点。其余顶点复用候选颜色，仍按原顺序重建有效顶点列表。接收后的单点降色按原随机起点，用位图维护本轮可能改善的顶点。若顶点变色，将顺序在后的邻居加入本轮。push-down、pull-up 沿用原逻辑。 |
+| `--local-aers` | 公共解接收及其直接优化不清零 AERS 停滞计数。常规搜索改善仍清零。普通扰动计数、进入条件、区域大小和冷却规则保持原设置。 |
+| `--local-tabu` | 仅在接收与随后的优化中，对发生过颜色变化的顶点解除禁忌，其他顶点保留原期限。常规搜索照旧。 |
+| `--indexed-swaps` | 接收后出现有收益的颜色类交换时才建立索引。按原顶点顺序归并两个颜色类，每次交换后互换对应列表，阶段结束清空。照旧检查全部颜色对。 |
+| `--diverse-init` | 大图保留种子 1 的原序贪心，种子 2–10 用单独的随机流打乱贪心访问顺序，种子为 0x51a70000 加线程号。小图 MIS、DP 消去顺序和主搜索的种子不变。 |
+
+增量更新保留了对剩余顶点的遍历和全图解验证。审计模式对每次接收全量复核，额外检查跳过的单点是否确实不能改善，以及颜色类索引与原遍历顺序是否一致。审计时的耗时不可用于性能比较。
+
+日志中 `regions` 是实际建立的 AERS 区域数，`aers` 只表明走了相应搜索入口。`kept_stalls` 计数保留了非零停滞计数的接收次数。`refreshed` 统计重算的候选行，`evaluated/pass_size` 表示单点降色实际检查的比例。`tabu_cleared` 只计提前释放的有效禁忌。`candidates_s` 包含在 `sync_s` 内，`pass_s` 和 `swaps_s` 包含在 `polish_s` 内，不能重复相加。`shuffle_s` 仅统计构造乱序的时间。汇总行的 `indexed_swaps` 是是否启用，线程行是执行次数。
+
 ## 计时与限制
 
 从读图前开始计总墙钟，初始化、提交和融合均在预算内。越过期限完成的改善不入选。若某线程初始化超时，整次返回失败。已开始的操作可能跨过截止点，收尾、验证和写盘也会增加实际耗时。日志中 found 为发现时间，total_s 含收尾，exchange_s 为各线程参与协作的墙钟开销。private 为这次运行中十条私有轨迹的最好值，不能替代单独运行的 independent 对照。最终对私有与公共解取较优者。

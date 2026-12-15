@@ -47,6 +47,9 @@ static void apply_board(const team::Offer& offer) {
     for (long v : remaining_vertex) {
         const long from = vertex_color[v], to = row[v];
         if (from == to) continue;
+        mark_changed(v, true);
+        if (team::audit && team::opts.localTabu && tabu[v]!=0)
+            throw logic_error("import: stale tabu on changed vertex");
         ++report.changed;
         --color_use_number[from];
         if (to >= long(color_use_number.size())) color_use_number.resize(to+1,0);
@@ -62,6 +65,7 @@ static void apply_board(const team::Offer& offer) {
         }
         if (to >= long(color_choice[v].size())) color_choice[v].resize(to+1,0);
         for (int u : temp_adjacency_list[v]) {
+            if (!dirty.empty()) dirty[u]=1;
             auto& hist = color_choice[u];
             if (to >= long(hist.size())) hist.resize(to+1,0);
             --hist[from];
@@ -74,13 +78,29 @@ static void apply_board(const team::Offer& offer) {
     while (max_color >= 0 && !color_use_number[max_color]) --max_color;
     // Both endpoints are legal, so all conflict counters stay zero. The
     // DP candidate frontier depends on the global maximum, even far away.
+    const double candidateStart=team::elapsed();
     valid_node.init(vertex_count+1);
+    frontier.clear();
     for (long v : remaining_vertex) {
         if (color_choice[v][vertex_color[v]] || conflict_vertex_in_color[v])
             throw logic_error("import: core conflict");
-        good_node_color[v].clear();
+        if (!team::opts.delta) good_node_color[v].clear();
+        else if (use_reduction && (get_penalty(v,vertex_color[v])>0 ||
+                                  temp_adjacency_list[v].size()>SHRT_MAX)) {
+            // A distant max-color change can open a target only if current
+            // effective cost exceeds the color. Also retain high-degree rows
+            // for which the serial kernel uses a narrowed conflict count.
+            dirty[v]=1;
+            frontier.push_back(v);
+        }
     }
-    #include "core/candidates.inc"
+    if (team::opts.delta) {
+        #include "core/partial.inc"
+    } else {
+        report.refreshed += remaining_vertex.size();
+        #include "core/candidates.inc"
+    }
+    report.candidateTime+=team::elapsed()-candidateStart;
     if (team::Score(cost) + long(remaining_vertex.size()) + remove_score > offer.score)
         throw logic_error("import: invalid DP projection");
     if (team::audit) audit_import(row);
@@ -111,7 +131,9 @@ static void receive_board() {
         ++report.polished;
         report.polishGain += projected - best_score;
     }
-    no_impr = aers_no_impr = 0;
+    no_impr = 0;
+    if (!team::opts.localAers) aers_no_impr = 0;
+    else if (aers_no_impr > 0) ++report.keptStalls;
     final_time = report.found;
     // Never echo an unchanged board. A real gain can create a new version.
     if (team::Score(best_score) + remove_score < offer.score) checkpoint();
